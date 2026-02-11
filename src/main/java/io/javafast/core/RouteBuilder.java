@@ -71,31 +71,97 @@ public class RouteBuilder {
 
             method.setAccessible(true);
 
-            if (method.getParameterCount() != 1 || method.getParameterTypes()[0] != JFRequest.class) {
-                log.warn("Skipping {}.{}: must accept a single JFRequest parameter",
-                        clazz.getSimpleName(), method.getName());
-                continue;
-            }
-            if (method.getReturnType() != Response.class) {
-                log.warn("Skipping {}.{}: must return Response",
+            int paramCount = method.getParameterCount();
+            if (paramCount > 1) {
+                log.warn("Skipping {}.{}: must accept zero or one parameter",
                         clazz.getSimpleName(), method.getName());
                 continue;
             }
 
-            Handler handler = request -> {
-                try {
-                    return (Response) method.invoke(controller, request);
-                } catch (Exception e) {
-                    Throwable cause = e.getCause() != null ? e.getCause() : e;
-                    log.error("Handler error: {} {}", ann.method(), ann.path(), cause);
-                    return Response.error().json(Map.of(
-                            "error", "internal server error",
-                            "message", cause.getMessage() != null ? cause.getMessage() : "unknown"
-                    ));
-                }
-            };
+            Class<?> returnType = method.getReturnType();
+            if (returnType == void.class || returnType == Void.class) {
+                log.warn("Skipping {}.{}: must have a return type",
+                        clazz.getSimpleName(), method.getName());
+                continue;
+            }
 
-            addRoute(ann.path(), ann.method(), handler, null, null);
+            Class<?> paramType = paramCount == 1 ? method.getParameterTypes()[0] : null;
+            boolean isRawHandler = paramType == JFRequest.class && returnType == Response.class;
+            boolean isTypedParam = paramType != null && paramType != JFRequest.class;
+
+            Handler handler;
+            Class<?> reqType = null;
+            Class<?> resType = null;
+
+            if (isRawHandler) {
+                // (JFRequest) -> Response
+                handler = request -> {
+                    try {
+                        return (Response) method.invoke(controller, request);
+                    } catch (Exception e) {
+                        Throwable cause = e.getCause() != null ? e.getCause() : e;
+                        log.error("Handler error: {} {}", ann.method(), ann.path(), cause);
+                        return Response.error().json(Map.of(
+                                "error", "internal server error",
+                                "message", cause.getMessage() != null ? cause.getMessage() : "unknown"
+                        ));
+                    }
+                };
+            } else if (isTypedParam) {
+                // (CustomReq) -> CustomRes or (CustomReq) -> Response
+                reqType = paramType;
+                resType = returnType != Response.class ? returnType : null;
+                handler = request -> {
+                    try {
+                        Object body = request.body(paramType);
+                        Object result = method.invoke(controller, body);
+                        if (result instanceof Response r) return r;
+                        return Response.ok().json(result);
+                    } catch (RuntimeException e) {
+                        if (e.getMessage() != null && e.getMessage().startsWith("Failed to deserialize")) {
+                            return Response.badRequest().json(Map.of(
+                                    "error", "invalid request body",
+                                    "expected", paramType.getSimpleName(),
+                                    "details", e.getCause() != null ? e.getCause().getMessage() : e.getMessage()
+                            ));
+                        }
+                        Throwable cause = e.getCause() != null ? e.getCause() : e;
+                        log.error("Handler error: {} {}", ann.method(), ann.path(), cause);
+                        return Response.error().json(Map.of(
+                                "error", "internal server error",
+                                "message", cause.getMessage() != null ? cause.getMessage() : "unknown"
+                        ));
+                    } catch (Exception e) {
+                        Throwable cause = e.getCause() != null ? e.getCause() : e;
+                        log.error("Handler error: {} {}", ann.method(), ann.path(), cause);
+                        return Response.error().json(Map.of(
+                                "error", "internal server error",
+                                "message", cause.getMessage() != null ? cause.getMessage() : "unknown"
+                        ));
+                    }
+                };
+            } else {
+                // () -> CustomRes or (JFRequest) -> CustomRes
+                resType = returnType != Response.class ? returnType : null;
+                handler = request -> {
+                    try {
+                        Object result = paramType == null
+                                ? method.invoke(controller)
+                                : method.invoke(controller, request);
+                        if (result instanceof Response r) return r;
+                        return Response.ok().json(result);
+                    } catch (Exception e) {
+                        Throwable cause = e.getCause() != null ? e.getCause() : e;
+                        log.error("Handler error: {} {}", ann.method(), ann.path(), cause);
+                        return Response.error().json(Map.of(
+                                "error", "internal server error",
+                                "message", cause.getMessage() != null ? cause.getMessage() : "unknown"
+                        ));
+                    }
+                };
+            }
+
+            addRoute(ann.path(), ann.method(), handler, reqType, resType);
             log.info("  scanned {}.{}() -> {} {}", clazz.getSimpleName(), method.getName(), ann.method(), ann.path());
         }
         return this;
