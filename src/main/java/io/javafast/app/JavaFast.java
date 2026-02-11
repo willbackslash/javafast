@@ -25,6 +25,9 @@ public class JavaFast {
 
     private static final Logger log = LoggerFactory.getLogger(JavaFast.class);
 
+    private boolean docsEnabled = true;
+    private String docsTitle = "JavaFast API";
+    private String docsVersion = "0.1.0";
     private final RouteBuilder router = new RouteBuilder();
     private Server server;
     private boolean useVirtualThreads = true;
@@ -36,6 +39,24 @@ public class JavaFast {
     public JavaFast put(String path, Handler handler)    { router.put(path, handler); return this; }
     public JavaFast delete(String path, Handler handler) { router.delete(path, handler); return this; }
     public JavaFast patch(String path, Handler handler)  { router.patch(path, handler); return this; }
+
+    // --- Typed Route Registration (enables OpenAPI schema generation) ---
+
+    public <Req, Res> JavaFast post(String path, Class<Req> reqType, Class<Res> resType, TypedHandler<Req, Res> handler) {
+        router.post(path, reqType, resType, handler); return this;
+    }
+    public <Req, Res> JavaFast put(String path, Class<Req> reqType, Class<Res> resType, TypedHandler<Req, Res> handler) {
+        router.put(path, reqType, resType, handler); return this;
+    }
+    public <Req, Res> JavaFast patch(String path, Class<Req> reqType, Class<Res> resType, TypedHandler<Req, Res> handler) {
+        router.patch(path, reqType, resType, handler); return this;
+    }
+    public <Res> JavaFast get(String path, Class<Res> resType, Handler handler) {
+        router.get(path, resType, handler); return this;
+    }
+    public <Res> JavaFast delete(String path, Class<Res> resType, Handler handler) {
+        router.delete(path, resType, handler); return this;
+    }
 
     public JavaFast route(String path, HttpMethod method, Handler handler) {
         router.route(path, method, handler);
@@ -65,6 +86,18 @@ public class JavaFast {
         return this;
     }
 
+    public JavaFast docs(String title, String version) {
+        this.docsTitle = title;
+        this.docsVersion = version;
+        this.docsEnabled = true;
+        return this;
+    }
+
+    public JavaFast docs(boolean enabled) {
+        this.docsEnabled = enabled;
+        return this;
+    }
+
     // --- Lifecycle ---
 
     public JavaFast start(int port) {
@@ -86,6 +119,18 @@ public class JavaFast {
             server.addConnector(connector);
 
             server.setHandler(new JettyHandler(router));
+
+            // Register OpenAPI + docs endpoints
+            if (docsEnabled) {
+                var generator = new OpenApiGenerator(docsTitle, docsVersion);
+
+                router.get("/openapi.json", req -> {
+                    var spec = generator.generate(router.getRoutes());
+                    return Response.ok().json(spec);
+                });
+
+                router.get("/docs", req -> Response.ok().html(SCALAR_HTML));
+            }
 
             server.start();
 
@@ -139,4 +184,20 @@ public class JavaFast {
     public RouteBuilder router() {
         return router;
     }
+
+
+    private static final String SCALAR_HTML = """
+            <!DOCTYPE html>
+            <html>
+            <head>
+                <title>API Docs</title>
+                <meta charset="utf-8"/>
+                <meta name="viewport" content="width=device-width, initial-scale=1"/>
+            </head>
+            <body>
+                <script id="api-reference" data-url="/openapi.json"></script>
+                <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+            </body>
+            </html>
+            """;
 }

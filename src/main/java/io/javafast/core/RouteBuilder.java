@@ -21,14 +21,37 @@ public class RouteBuilder {
 
     // --- Programmatic Registration ---
 
-    public RouteBuilder get(String path, Handler handler)    { return addRoute(path, HttpMethod.GET, handler); }
-    public RouteBuilder post(String path, Handler handler)   { return addRoute(path, HttpMethod.POST, handler); }
-    public RouteBuilder put(String path, Handler handler)    { return addRoute(path, HttpMethod.PUT, handler); }
-    public RouteBuilder delete(String path, Handler handler) { return addRoute(path, HttpMethod.DELETE, handler); }
-    public RouteBuilder patch(String path, Handler handler)  { return addRoute(path, HttpMethod.PATCH, handler); }
+    public RouteBuilder get(String path, Handler handler)    { return addRoute(path, HttpMethod.GET, handler, null, null); }
+    public RouteBuilder post(String path, Handler handler)   { return addRoute(path, HttpMethod.POST, handler, null, null); }
+    public RouteBuilder put(String path, Handler handler)    { return addRoute(path, HttpMethod.PUT, handler, null, null); }
+    public RouteBuilder delete(String path, Handler handler) { return addRoute(path, HttpMethod.DELETE, handler, null, null); }
+    public RouteBuilder patch(String path, Handler handler)  { return addRoute(path, HttpMethod.PATCH, handler, null, null); }
 
     public RouteBuilder route(String path, HttpMethod method, Handler handler) {
-        return addRoute(path, method, handler);
+        return addRoute(path, method, handler, null, null);
+    }
+
+    // --- Typed Route Registration (enables OpenAPI) ---
+
+    public <Req, Res> RouteBuilder post(String path, Class<Req> reqType, Class<Res> resType, TypedHandler<Req, Res> handler) {
+        return addTypedRoute(path, HttpMethod.POST, reqType, resType, handler);
+    }
+
+    public <Req, Res> RouteBuilder put(String path, Class<Req> reqType, Class<Res> resType, TypedHandler<Req, Res> handler) {
+        return addTypedRoute(path, HttpMethod.PUT, reqType, resType, handler);
+    }
+
+    public <Req, Res> RouteBuilder patch(String path, Class<Req> reqType, Class<Res> resType, TypedHandler<Req, Res> handler) {
+        return addTypedRoute(path, HttpMethod.PATCH, reqType, resType, handler);
+    }
+
+    /** GET/DELETE with typed response only (no request body) */
+    public <Res> RouteBuilder get(String path, Class<Res> resType, Handler handler) {
+        return addRoute(path, HttpMethod.GET, handler, null, resType);
+    }
+
+    public <Res> RouteBuilder delete(String path, Class<Res> resType, Handler handler) {
+        return addRoute(path, HttpMethod.DELETE, handler, null, resType);
     }
 
     // --- Middleware ---
@@ -72,7 +95,7 @@ public class RouteBuilder {
                 }
             };
 
-            addRoute(ann.path(), ann.method(), handler);
+            addRoute(ann.path(), ann.method(), handler, null, null);
             log.info("  scanned {}.{}() -> {} {}", clazz.getSimpleName(), method.getName(), ann.method(), ann.path());
         }
         return this;
@@ -105,9 +128,31 @@ public class RouteBuilder {
         ));
     }
 
-    private RouteBuilder addRoute(String path, HttpMethod method, Handler handler) {
-        routes.add(new Route(path, method, handler));
+    private RouteBuilder addRoute(String path, HttpMethod method, Handler handler,
+                                  Class<?> reqType, Class<?> resType) {
+        routes.add(new Route(path, method, handler, reqType, resType));
         return this;
+    }
+
+    private <Req, Res> RouteBuilder addTypedRoute(String path, HttpMethod method,
+                                                  Class<Req> reqType, Class<Res> resType,
+                                                  TypedHandler<Req, Res> handler) {
+        Handler wrapped = request -> {
+            try {
+                Req body = request.body(reqType);
+                return handler.handle(request, body);
+            } catch (RuntimeException e) {
+                if (e.getMessage() != null && e.getMessage().startsWith("Failed to deserialize")) {
+                    return Response.badRequest().json(Map.of(
+                            "error", "invalid request body",
+                            "expected", reqType.getSimpleName(),
+                            "details", e.getCause() != null ? e.getCause().getMessage() : e.getMessage()
+                    ));
+                }
+                throw e;
+            }
+        };
+        return addRoute(path, method, wrapped, reqType, resType);
     }
 
     private Middleware.Next buildChain(int index, Handler finalHandler) {

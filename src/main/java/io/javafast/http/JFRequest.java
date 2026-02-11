@@ -96,6 +96,18 @@ public class JFRequest {
         return cachedBody;
     }
 
+    /**
+     * Deserialize the JSON body into a typed object (record, POJO, etc).
+     *   var user = request.body(CreateUserRequest.class);
+     */
+    public <T> T body(Class<T> type) {
+        try {
+            return Response.mapper().readValue(body(), type);
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to deserialize body to " + type.getSimpleName(), e);
+        }
+    }
+
     // --- Metadata ---
 
     public String method() {

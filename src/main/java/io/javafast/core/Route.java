@@ -20,11 +20,20 @@ public class Route {
     private final Handler handler;
     private final Pattern compiledPattern;
     private final List<String> variableNames;
+    private final Class<?> requestType;
+    private final Class<?> responseType;
 
     public Route(String pathPattern, HttpMethod method, Handler handler) {
+        this(pathPattern, method, handler, null, null);
+    }
+
+    public Route(String pathPattern, HttpMethod method, Handler handler,
+                 Class<?> requestType, Class<?> responseType) {
         this.pathPattern = normalizePath(pathPattern);
         this.method = method;
         this.handler = handler;
+        this.requestType = requestType;
+        this.responseType = responseType;
         this.variableNames = new ArrayList<>();
         this.compiledPattern = compilePattern(this.pathPattern);
     }
@@ -50,6 +59,8 @@ public class Route {
     public Handler getHandler()       { return handler; }
     public String getPathPattern()    { return pathPattern; }
     public HttpMethod getMethod()     { return method; }
+    public Class<?> getRequestType()  { return requestType; }
+    public Class<?> getResponseType() { return responseType; }
 
     private Pattern compilePattern(String path) {
         StringBuilder regex = new StringBuilder("^");
