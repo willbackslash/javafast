@@ -1,6 +1,11 @@
+//plugins {
+//    id 'java'
+//    id 'application'
+//}
+
 plugins {
-    id 'java'
-    id 'application'
+    id 'java-library'        // changed from 'java'
+    id 'maven-publish'       // add this
 }
 
 group = 'io.javafast'
@@ -13,8 +18,19 @@ java {
     }
 }
 
-application {
-    mainClass = 'io.javafast.app.ExampleApp'
+//application {
+//    mainClass = 'io.javafast.app.ExampleApp'
+//}
+
+publishing {
+    publications {
+        maven(MavenPublication) {
+            from components.java
+            groupId = 'com.businessbay'
+            artifactId = 'javafast'
+            version = '0.1.0'
+        }
+    }
 }
 
 repositories {

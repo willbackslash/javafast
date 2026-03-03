@@ -5,6 +5,9 @@ import io.javafast.core.*;
 import io.javafast.core.Handler;
 import io.javafast.core.JettyHandler;
 import io.javafast.core.RouteBuilder;
+import io.javafast.di.Container;
+import io.javafast.di.Provider;
+import io.javafast.di.Scope;
 import io.javafast.http.Response;
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
@@ -29,6 +32,7 @@ public class JavaFast {
     private String docsTitle = "JavaFast API";
     private String docsVersion = "0.1.0";
     private final RouteBuilder router = new RouteBuilder();
+    private final Container container = new Container();
     private Server server;
     private boolean useVirtualThreads = true;
 
@@ -70,11 +74,46 @@ public class JavaFast {
         return this;
     }
 
+    // --- Dependency Injection ---
+
+    public <T> JavaFast provide(Class<T> type, Provider.SimpleFactory<T> factory) {
+        container.singleton(type, factory);
+        return this;
+    }
+
+    public <T> JavaFast provide(Class<T> type, Scope scope, Provider.SimpleFactory<T> factory) {
+        container.register(type, new Provider<>(type, scope, factory));
+        return this;
+    }
+
+    public <T> JavaFast providePerRequest(Class<T> type, Provider.RequestFactory<T> factory) {
+        container.requestScoped(type, factory);
+        return this;
+    }
+
+    public Container container() { return container; }
+
     // --- Controller Scanning ---
 
     public JavaFast scan(Object... controllers) {
+        return scan("", controllers);
+    }
+
+    public JavaFast scan(String prefix, Object... controllers) {
         for (Object c : controllers) {
-            router.scan(c);
+            router.scan(c, container, prefix);
+        }
+        return this;
+    }
+
+    public JavaFast scan(Class<?>... controllerClasses) {
+        return scan("", controllerClasses);
+    }
+
+    public JavaFast scan(String prefix, Class<?>... controllerClasses) {
+        for (Class<?> clazz : controllerClasses) {
+            Object instance = container.instantiate(clazz);
+            router.scan(instance, container, prefix);
         }
         return this;
     }

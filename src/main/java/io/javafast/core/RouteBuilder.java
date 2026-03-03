@@ -1,14 +1,18 @@
 package io.javafast.core;
 
 import io.javafast.annotation.HttpMethod;
+import io.javafast.annotation.Inject;
 import io.javafast.annotation.JavaFastRoute;
+import io.javafast.di.Container;
 import io.javafast.http.JFRequest;
 import io.javafast.http.Response;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.Method;
+import java.lang.reflect.Parameter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -64,19 +68,20 @@ public class RouteBuilder {
     // --- Annotation Scanning ---
 
     public RouteBuilder scan(Object controller) {
+        return scan(controller, new Container(), "");
+    }
+
+    public RouteBuilder scan(Object controller, Container container) {
+        return scan(controller, container, "");
+    }
+
+    public RouteBuilder scan(Object controller, Container container, String prefix) {
         Class<?> clazz = controller.getClass();
         for (Method method : clazz.getDeclaredMethods()) {
             JavaFastRoute ann = method.getAnnotation(JavaFastRoute.class);
             if (ann == null) continue;
 
             method.setAccessible(true);
-
-            int paramCount = method.getParameterCount();
-            if (paramCount > 1) {
-                log.warn("Skipping {}.{}: must accept zero or one parameter",
-                        clazz.getSimpleName(), method.getName());
-                continue;
-            }
 
             Class<?> returnType = method.getReturnType();
             if (returnType == void.class || returnType == Void.class) {
@@ -85,84 +90,81 @@ public class RouteBuilder {
                 continue;
             }
 
-            Class<?> paramType = paramCount == 1 ? method.getParameterTypes()[0] : null;
-            boolean isRawHandler = paramType == JFRequest.class && returnType == Response.class;
-            boolean isTypedParam = paramType != null && paramType != JFRequest.class;
+            Parameter[] params = method.getParameters();
 
-            Handler handler;
+            // Categorize parameters: find the body param index (if any)
+            int bodyParamIndex = -1;
             Class<?> reqType = null;
-            Class<?> resType = null;
+            boolean valid = true;
 
-            if (isRawHandler) {
-                // (JFRequest) -> Response
-                handler = request -> {
-                    try {
-                        return (Response) method.invoke(controller, request);
-                    } catch (Exception e) {
-                        Throwable cause = e.getCause() != null ? e.getCause() : e;
-                        log.error("Handler error: {} {}", ann.method(), ann.path(), cause);
-                        return Response.error().json(Map.of(
-                                "error", "internal server error",
-                                "message", cause.getMessage() != null ? cause.getMessage() : "unknown"
-                        ));
+            for (int i = 0; i < params.length; i++) {
+                if (params[i].getType() == JFRequest.class) {
+                    // JFRequest param — will be filled with the request
+                } else if (params[i].isAnnotationPresent(Inject.class)) {
+                    // @Inject param — will be resolved from container
+                } else {
+                    // Treat as request body
+                    if (bodyParamIndex != -1) {
+                        log.warn("Skipping {}.{}: multiple body parameters",
+                                clazz.getSimpleName(), method.getName());
+                        valid = false;
+                        break;
                     }
-                };
-            } else if (isTypedParam) {
-                // (CustomReq) -> CustomRes or (CustomReq) -> Response
-                reqType = paramType;
-                resType = returnType != Response.class ? returnType : null;
-                handler = request -> {
-                    try {
-                        Object body = request.body(paramType);
-                        Object result = method.invoke(controller, body);
-                        if (result instanceof Response r) return r;
-                        return Response.ok().json(result);
-                    } catch (RuntimeException e) {
-                        if (e.getMessage() != null && e.getMessage().startsWith("Failed to deserialize")) {
-                            return Response.badRequest().json(Map.of(
-                                    "error", "invalid request body",
-                                    "expected", paramType.getSimpleName(),
-                                    "details", e.getCause() != null ? e.getCause().getMessage() : e.getMessage()
-                            ));
-                        }
-                        Throwable cause = e.getCause() != null ? e.getCause() : e;
-                        log.error("Handler error: {} {}", ann.method(), ann.path(), cause);
-                        return Response.error().json(Map.of(
-                                "error", "internal server error",
-                                "message", cause.getMessage() != null ? cause.getMessage() : "unknown"
-                        ));
-                    } catch (Exception e) {
-                        Throwable cause = e.getCause() != null ? e.getCause() : e;
-                        log.error("Handler error: {} {}", ann.method(), ann.path(), cause);
-                        return Response.error().json(Map.of(
-                                "error", "internal server error",
-                                "message", cause.getMessage() != null ? cause.getMessage() : "unknown"
-                        ));
-                    }
-                };
-            } else {
-                // () -> CustomRes or (JFRequest) -> CustomRes
-                resType = returnType != Response.class ? returnType : null;
-                handler = request -> {
-                    try {
-                        Object result = paramType == null
-                                ? method.invoke(controller)
-                                : method.invoke(controller, request);
-                        if (result instanceof Response r) return r;
-                        return Response.ok().json(result);
-                    } catch (Exception e) {
-                        Throwable cause = e.getCause() != null ? e.getCause() : e;
-                        log.error("Handler error: {} {}", ann.method(), ann.path(), cause);
-                        return Response.error().json(Map.of(
-                                "error", "internal server error",
-                                "message", cause.getMessage() != null ? cause.getMessage() : "unknown"
-                        ));
-                    }
-                };
+                    bodyParamIndex = i;
+                    reqType = params[i].getType();
+                }
             }
+            if (!valid) continue;
 
-            addRoute(ann.path(), ann.method(), handler, reqType, resType);
-            log.info("  scanned {}.{}() -> {} {}", clazz.getSimpleName(), method.getName(), ann.method(), ann.path());
+            final int finalBodyIdx = bodyParamIndex;
+            final Class<?> bodyType = reqType;
+            Class<?> resType = returnType != Response.class ? returnType : null;
+
+            Handler handler = request -> {
+                try {
+                    Map<Class<?>, Object> requestCache = new HashMap<>();
+                    Object[] args = new Object[params.length];
+
+                    for (int i = 0; i < params.length; i++) {
+                        if (params[i].getType() == JFRequest.class) {
+                            args[i] = request;
+                        } else if (params[i].isAnnotationPresent(Inject.class)) {
+                            args[i] = container.resolve(params[i].getType(), request, requestCache);
+                        } else if (i == finalBodyIdx) {
+                            args[i] = request.body(bodyType);
+                        }
+                    }
+
+                    Object result = method.invoke(controller, args);
+                    if (result instanceof Response r) return r;
+                    return Response.ok().json(result);
+                } catch (RuntimeException e) {
+                    if (e.getMessage() != null && e.getMessage().startsWith("Failed to deserialize")) {
+                        return Response.badRequest().json(Map.of(
+                                "error", "invalid request body",
+                                "expected", bodyType != null ? bodyType.getSimpleName() : "unknown",
+                                "details", e.getCause() != null ? e.getCause().getMessage() : e.getMessage()
+                        ));
+                    }
+                    Throwable cause = e.getCause() != null ? e.getCause() : e;
+                    log.error("Handler error: {} {}", ann.method(), ann.path(), cause);
+                    return Response.error().json(Map.of(
+                            "error", "internal server error",
+                            "message", cause.getMessage() != null ? cause.getMessage() : "unknown"
+                    ));
+                } catch (Exception e) {
+                    Throwable cause = e.getCause() != null ? e.getCause() : e;
+                    log.error("Handler error: {} {}", ann.method(), ann.path(), cause);
+                    return Response.error().json(Map.of(
+                            "error", "internal server error",
+                            "message", cause.getMessage() != null ? cause.getMessage() : "unknown"
+                    ));
+                }
+            };
+
+            String fullPath = prefix.isEmpty() ? ann.path() : prefix + ann.path();
+            addRoute(fullPath, ann.method(), handler, reqType, resType);
+            log.info("  scanned {}.{}() -> {} {}", clazz.getSimpleName(), method.getName(), ann.method(), fullPath);
         }
         return this;
     }

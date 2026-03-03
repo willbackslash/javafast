@@ -1,7 +1,9 @@
 package io.javafast.app;
 
 import io.javafast.annotation.HttpMethod;
+import io.javafast.annotation.Inject;
 import io.javafast.annotation.JavaFastRoute;
+import io.javafast.di.Scope;
 import io.javafast.http.JFRequest;
 import io.javafast.http.Response;
 
@@ -68,6 +70,29 @@ public class ExampleApp {
         }
     }
 
+    // ---- Example: dependency injection with constructor + @Inject ----
+
+    record RequestId(String value) {}
+
+    static class GreetController {
+        private final AtomicLong counter;
+
+        // Constructor injection — resolved from container at startup
+        public GreetController(AtomicLong counter) {
+            this.counter = counter;
+        }
+
+        @JavaFastRoute(path = "/greet/{name}", method = HttpMethod.GET)
+        public Response greet(JFRequest req, @Inject RequestId requestId) {
+            long count = counter.incrementAndGet();
+            return Response.ok().json(Map.of(
+                    "message", "Hello, " + req.pathVar("name") + "!",
+                    "requestId", requestId.value(),
+                    "requestCount", count
+            ));
+        }
+    }
+
     // ---- Main ----
 
     public static void main(String[] args) {
@@ -82,6 +107,11 @@ public class ExampleApp {
                     req.method(), req.path(), res.getStatusCode(), ms);
             return res;
         });
+
+        // Register dependencies
+        app.provide(AtomicLong.class, AtomicLong::new);                          // singleton
+        app.providePerRequest(RequestId.class, req ->                             // request-scoped
+                new RequestId(java.util.UUID.randomUUID().toString()));
 
         // Lambda routes
         app.get("/", req ->
@@ -109,8 +139,9 @@ public class ExampleApp {
                 ))
         );
 
-        // Annotation-based controller
-        app.scan(new ItemController());
+        // Annotation-based controllers
+        app.scan(new ItemController());            // manual instance (backward compat)
+        app.scan(GreetController.class);           // class-based with constructor injection
 
         // Start and block
         app.startAndWait(8080);
